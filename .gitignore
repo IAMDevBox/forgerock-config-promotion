@@ -1,0 +1,15 @@
+# Secrets
+config/promotion.env
+*.env
+!*.env.example
+
+# Exported configs (stored locally, not in repo)
+exported-config/
+
+# Logs
+logs/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db

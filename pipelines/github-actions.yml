@@ -1,0 +1,110 @@
+# =============================================================================
+# GitHub Actions Pipeline for ForgeRock Config Promotion
+# Triggers on push to config/ directory → validates → promotes to staging
+# Full tutorial: https://www.iamdevbox.com/posts/forgerock-config-promotion-moving-am-idm-configurations-from-dev-to-production/
+# =============================================================================
+
+name: ForgeRock Config Promotion
+
+on:
+  push:
+    paths:
+      - 'config/**'
+    branches:
+      - main
+  pull_request:
+    paths:
+      - 'config/**'
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: 'Target environment'
+        required: true
+        default: 'staging'
+        type: choice
+        options:
+          - staging
+          - prod
+      dry_run:
+        description: 'Dry run (no changes applied)'
+        required: true
+        default: true
+        type: boolean
+
+env:
+  CONFIG_REPO_DIR: ${{ github.workspace }}/exported-config
+
+jobs:
+  validate:
+    name: Validate Configuration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Find latest export
+        id: find-export
+        run: |
+          AM_DIR=$(find exported-config/am-config -maxdepth 1 -type d 2>/dev/null | sort -r | head -1)
+          IDM_DIR=$(find exported-config/idm-config -maxdepth 1 -type d 2>/dev/null | sort -r | head -1)
+          echo "am_dir=${AM_DIR}" >> $GITHUB_OUTPUT
+          echo "idm_dir=${IDM_DIR}" >> $GITHUB_OUTPUT
+
+      - name: Validate AM config
+        if: steps.find-export.outputs.am_dir != ''
+        run: ./scripts/validate_config.sh ${{ steps.find-export.outputs.am_dir }}
+
+      - name: Validate IDM config
+        if: steps.find-export.outputs.idm_dir != ''
+        run: ./scripts/validate_config.sh ${{ steps.find-export.outputs.idm_dir }}
+
+  promote-staging:
+    name: Promote to Staging
+    needs: validate
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.target_env == 'staging')
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Promote to staging
+        env:
+          SOURCE_AM_URL: ${{ secrets.DEV_AM_URL }}
+          SOURCE_IDM_URL: ${{ secrets.DEV_IDM_URL }}
+          STAGING_AM_URL: ${{ secrets.STAGING_AM_URL }}
+          STAGING_IDM_URL: ${{ secrets.STAGING_IDM_URL }}
+          AM_ADMIN_USER: ${{ secrets.AM_ADMIN_USER }}
+          AM_ADMIN_PASSWORD: ${{ secrets.AM_ADMIN_PASSWORD }}
+          IDM_ADMIN_USER: ${{ secrets.IDM_ADMIN_USER }}
+          IDM_ADMIN_PASSWORD: ${{ secrets.IDM_ADMIN_PASSWORD }}
+        run: |
+          DRY_RUN_FLAG=""
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            DRY_RUN_FLAG="--dry-run"
+          fi
+          ./scripts/promote_config.sh --source dev --target staging $DRY_RUN_FLAG
+
+  promote-prod:
+    name: Promote to Production
+    needs: [validate, promote-staging]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.target_env == 'prod'
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Promote to production
+        env:
+          SOURCE_AM_URL: ${{ secrets.STAGING_AM_URL }}
+          SOURCE_IDM_URL: ${{ secrets.STAGING_IDM_URL }}
+          PROD_AM_URL: ${{ secrets.PROD_AM_URL }}
+          PROD_IDM_URL: ${{ secrets.PROD_IDM_URL }}
+          AM_ADMIN_USER: ${{ secrets.AM_ADMIN_USER }}
+          AM_ADMIN_PASSWORD: ${{ secrets.AM_ADMIN_PASSWORD }}
+          IDM_ADMIN_USER: ${{ secrets.IDM_ADMIN_USER }}
+          IDM_ADMIN_PASSWORD: ${{ secrets.IDM_ADMIN_PASSWORD }}
+        run: ./scripts/promote_config.sh --source staging --target prod
